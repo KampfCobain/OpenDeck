@@ -75,7 +75,12 @@ pub struct SwitchToProfileEvent {
 /// Nothing happens if no matching profile exists, so a plugin can never create empty profiles this way.
 pub async fn switch_to_profile(uuid: &str, event: SwitchToProfileEvent) -> Result<(), anyhow::Error> {
 	let Some(payload) = event.payload else { return Ok(()) };
-	let Some(profile) = payload.profile.filter(|p| !p.is_empty()) else {
+	// Plugins may name a bundled profile by its path in the manifest (e.g. "profiles/My Profile"), so only the file name is used.
+	let Some(profile) = payload
+		.profile
+		.map(|p| p.rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".streamDeckProfile").to_owned())
+		.filter(|p| !p.is_empty())
+	else {
 		log::debug!("Plugin {} asked device {} to return to its previous profile, which OpenDeck does not support", uuid, event.device);
 		return Ok(());
 	};
