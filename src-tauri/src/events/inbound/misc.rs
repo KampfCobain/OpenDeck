@@ -54,6 +54,59 @@ pub async fn switch_profile(event: SwitchProfileEvent) -> Result<(), anyhow::Err
 	Ok(())
 }
 
+#[derive(Deserialize)]
+pub struct SwitchToProfilePayload {
+	profile: Option<String>,
+	page: Option<u32>,
+}
+
+/// The Elgato Stream Deck SDK's `switchToProfile` event, which plugins send to change the profile shown on a device.
+#[derive(Deserialize)]
+pub struct SwitchToProfileEvent {
+	device: String,
+	#[serde(default)]
+	payload: Option<SwitchToProfilePayload>,
+}
+
+/// Maps an Elgato `switchToProfile` request onto an existing OpenDeck profile.
+///
+/// OpenDeck has no pages within a profile, so a request for page `n` (counted from 0) of profile `P`
+/// switches to the OpenDeck profile `P/<n + 1>` (profile `n + 1` in folder `P`), falling back to `P` itself.
+/// Nothing happens if no matching profile exists, so a plugin can never create empty profiles this way.
+pub async fn switch_to_profile(uuid: &str, event: SwitchToProfileEvent) -> Result<(), anyhow::Error> {
+	let Some(payload) = event.payload else { return Ok(()) };
+	let Some(profile) = payload.profile.filter(|p| !p.is_empty()) else {
+		log::debug!("Plugin {} asked device {} to return to its previous profile, which OpenDeck does not support", uuid, event.device);
+		return Ok(());
+	};
+
+	let mut candidates = vec![];
+	if let Some(page) = payload.page {
+		candidates.push(format!("{}/{}", profile, page + 1));
+	}
+	candidates.push(profile.clone());
+
+	let existing = crate::store::profiles::get_device_profiles(&event.device)?;
+	let Some(target) = candidates.into_iter().find(|c| existing.contains(c)) else {
+		log::info!(
+			"Plugin {} asked device {} to switch to profile \"{}\" page {:?}, but no matching OpenDeck profile exists (expected \"{}\")",
+			uuid,
+			event.device,
+			profile,
+			payload.page,
+			payload.page.map(|p| format!("{}/{}", profile, p + 1)).unwrap_or(profile.clone())
+		);
+		return Ok(());
+	};
+
+	log::debug!("Plugin {} switched device {} to profile {}", uuid, event.device, target);
+	switch_profile(SwitchProfileEvent {
+		device: event.device,
+		profile: target,
+	})
+	.await
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceBrightnessEvent {
 	action: String,
